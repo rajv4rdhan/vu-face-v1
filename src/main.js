@@ -6,6 +6,8 @@ import {
   VRMAnimationLoaderPlugin,
   createVRMAnimationClip,
 } from '@pixiv/three-vrm-animation';
+import { AnimationSystem } from './animationSystem.js';
+import { AQISystem } from './aqiSystem.js';
 
 const app = document.querySelector('#app');
 const recordBtn = document.querySelector('#recordBtn');
@@ -39,10 +41,10 @@ scene.add(dirLight);
 const clock = new THREE.Clock();
 let currentVrm = null;
 let mixer = null;
-let currentAction = null;
+let animationSystem = null; // Animation system instance
+let aqiSystem = null; // AQI system instance
 let animationClips = [];
 let animationMap = new Map();
-let currentClipIndex = -1;
 let selectedExpression = 'neutral';
 let forceBlink = false;
 let elapsed = 0;
@@ -100,10 +102,40 @@ vrmaLoader.register((parser) => new VRMAnimationLoaderPlugin(parser));
 wireUI();
 loadModelAndAnimations();
 
+// Initialize AQI system
+aqiSystem = new AQISystem(scene);
+aqiSystem.start();
+
+// Check supported audio formats
+checkAudioFormats();
+
 // Auto-connect on page load
 setTimeout(() => {
   connectWebSocket();
 }, 1000);
+
+// ============================================================================
+// Audio Format Detection
+// ============================================================================
+
+function checkAudioFormats() {
+  console.log('=== Audio Format Support ===');
+  const formats = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/wav',
+    'audio/mpeg'
+  ];
+  
+  formats.forEach(format => {
+    const supported = MediaRecorder.isTypeSupported(format);
+    console.log(`${format}: ${supported ? '✓ Supported' : '✗ Not supported'}`);
+  });
+  console.log('===========================');
+}
 
 // ============================================================================
 // UI Event Handlers
@@ -194,18 +226,36 @@ async function startRecording() {
     
     audioChunks = [];
     
-    let mimeType = 'audio/webm;codecs=opus';
-    if (!MediaRecorder.isTypeSupported(mimeType)) {
-      mimeType = 'audio/webm';
-    }
-    if (!MediaRecorder.isTypeSupported(mimeType)) {
-      mimeType = 'audio/ogg;codecs=opus';
+    // Try multiple formats in order of preference
+    let mimeType = '';
+    const supportedTypes = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/wav',
+      '' // Let browser choose
+    ];
+    
+    for (const type of supportedTypes) {
+      if (type === '' || MediaRecorder.isTypeSupported(type)) {
+        mimeType = type;
+        console.log('Using audio format:', mimeType || 'browser default');
+        break;
+      }
     }
     
-    mediaRecorder = new MediaRecorder(stream, {
-      mimeType: mimeType,
-      audioBitsPerSecond: 128000
-    });
+    const options = mimeType ? { mimeType, audioBitsPerSecond: 128000 } : {};
+    
+    try {
+      mediaRecorder = new MediaRecorder(stream, options);
+    } catch (e) {
+      console.warn('Failed with options, trying without:', e);
+      // Fallback: let browser choose format
+      mediaRecorder = new MediaRecorder(stream);
+      console.log('Using browser default format');
+    }
 
     mediaRecorder.ondataavailable = (event) => {
       if (event.data && event.data.size > 0) {
@@ -217,15 +267,25 @@ async function startRecording() {
       stream.getTracks().forEach(track => track.stop());
       
       if (audioChunks.length > 0) {
-        const audioBlob = new Blob(audioChunks, { type: mimeType });
+        const actualMimeType = mediaRecorder.mimeType || 'audio/webm';
+        const audioBlob = new Blob(audioChunks, { type: actualMimeType });
+        
+        console.log('Recorded audio:', audioBlob.size, 'bytes, type:', actualMimeType);
         
         if (audioBlob.size > 1000) {
-          await sendAudioMessage(audioBlob);
+          await sendAudioMessage(audioBlob, actualMimeType);
+        } else {
+          console.warn('Audio too short:', audioBlob.size, 'bytes');
         }
       }
       
       audioChunks = [];
       mediaRecorder = null;
+    };
+
+    mediaRecorder.onerror = (event) => {
+      console.error('MediaRecorder error:', event.error);
+      stream.getTracks().forEach(track => track.stop());
     };
 
     mediaRecorder.start(100);
@@ -250,16 +310,29 @@ function stopRecording() {
   recordBtn.textContent = 'Hold to Speak';
 }
 
-async function sendAudioMessage(audioBlob) {
+async function sendAudioMessage(audioBlob, mimeType) {
   const reader = new FileReader();
   reader.onload = () => {
     const base64Audio = reader.result.split(',')[1];
     
+    // Determine format from mime type
+    let format = 'webm';
+    if (mimeType.includes('ogg')) {
+      format = 'ogg';
+    } else if (mimeType.includes('mp4')) {
+      format = 'mp4';
+    } else if (mimeType.includes('wav')) {
+      format = 'wav';
+    }
+    
     const message = {
       type: 'audio',
-      content: base64Audio
+      content: base64Audio,
+      format: format,
+      mime_type: mimeType
     };
 
+    console.log('Sending audio:', format, mimeType);
     ws.send(JSON.stringify(message));
   };
   reader.readAsDataURL(audioBlob);
@@ -306,7 +379,9 @@ async function handleAgentResponse(data) {
   // Play action animation
   if (data.actions && Array.isArray(data.actions) && data.actions.length > 0) {
     const actionName = data.actions[0];
-    playAnimationByName(actionName);
+    if (animationSystem) {
+      animationSystem.playAction(actionName);
+    }
   }
 
   // Play audio with lip sync
@@ -346,6 +421,11 @@ async function playAudioWithLipSync(audioBlob) {
 
     isSpeaking = true;
     mouthState.lipSyncEnabled = true;
+    
+    // Notify animation system about speaking state
+    if (animationSystem) {
+      animationSystem.setSpeaking(true);
+    }
 
     const arrayBuffer = await audioBlob.arrayBuffer();
     const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
@@ -374,12 +454,21 @@ async function playAudioWithLipSync(audioBlob) {
       mouthState.currentValue = 0;
       mouthState.targetValue = 0;
       currentAudioSource = null;
+      
+      // Notify animation system that speaking ended
+      if (animationSystem) {
+        animationSystem.setSpeaking(false);
+      }
     };
 
   } catch (error) {
     console.error('Error playing audio:', error);
     isSpeaking = false;
     mouthState.lipSyncEnabled = false;
+    
+    if (animationSystem) {
+      animationSystem.setSpeaking(false);
+    }
   }
 }
 
@@ -396,6 +485,12 @@ function loadModelAndAnimations() {
       currentVrm = gltf.userData.vrm;
 
       currentVrm.scene.rotation.y = Math.PI;
+      
+      // Scale down the character (0.8 = 80% of original size)
+      currentVrm.scene.scale.set(0.8, 0.8, 0.8);
+      
+      // Move character to left and up
+      currentVrm.scene.position.set(-0.5, 0.2, 0); // Left (-0.5) and Up (0.2)
 
       VRMUtils.removeUnnecessaryVertices(gltf.scene);
       VRMUtils.removeUnnecessaryJoints(gltf.scene);
@@ -403,9 +498,6 @@ function loadModelAndAnimations() {
       scene.add(currentVrm.scene);
 
       mixer = new THREE.AnimationMixer(currentVrm.scene);
-      
-      // Remove the finished event listener that was causing T-pose
-      // We'll handle looping animations differently
 
       try {
         const animationPaths = await loadAnimationManifest();
@@ -422,8 +514,10 @@ function loadModelAndAnimations() {
           animationMap.set(name.toLowerCase(), clip);
         });
 
-        // Start with idle animation in loop mode
-        playIdleAnimation();
+        // Initialize animation system
+        animationSystem = new AnimationSystem(mixer, animationMap, animationClips);
+        animationSystem.start();
+        
         console.log(`Loaded ${animationClips.length} animations`);
       } catch (error) {
         console.error('Failed to load animations:', error);
@@ -488,140 +582,6 @@ function loadSingleAnimationClip(path) {
 }
 
 // ============================================================================
-// Animation Control
-// ============================================================================
-
-function playIdleAnimation() {
-  if (!mixer || !animationMap.size) return;
-
-  const idleClip = animationMap.get('breathing idle') || animationClips[0];
-  if (!idleClip) return;
-
-  const idleAction = mixer.clipAction(idleClip);
-  idleAction.reset();
-  idleAction.enabled = true;
-  idleAction.setLoop(THREE.LoopRepeat, Infinity); // Loop forever
-  idleAction.play();
-
-  currentAction = idleAction;
-  console.log('Playing idle animation (looping)');
-}
-
-function playAnimationByName(actionName) {
-  if (!mixer || !animationMap.size) return;
-
-  // Normalize action name
-  const normalizedName = actionName.toLowerCase().trim();
-  
-  // Try exact match first
-  let clip = animationMap.get(normalizedName);
-  
-  // Try partial match if exact match fails
-  if (!clip) {
-    for (const [key, value] of animationMap.entries()) {
-      if (key.includes(normalizedName) || normalizedName.includes(key)) {
-        clip = value;
-        break;
-      }
-    }
-  }
-
-  // Fallback to idle if not found
-  if (!clip) {
-    console.warn(`Animation "${actionName}" not found, using idle`);
-    playIdleAnimation();
-    return;
-  }
-
-  // Check if this is the idle animation
-  const isIdleAnimation = clip.name.toLowerCase().includes('idle') || 
-                          clip.name.toLowerCase().includes('breathing');
-
-  const nextAction = mixer.clipAction(clip);
-  nextAction.reset();
-  nextAction.enabled = true;
-  
-  if (isIdleAnimation) {
-    // Idle animations loop forever
-    nextAction.setLoop(THREE.LoopRepeat, Infinity);
-  } else {
-    // Action animations play once then return to idle
-    nextAction.setLoop(THREE.LoopOnce, 1);
-    nextAction.clampWhenFinished = true;
-    
-    // Set up event listener to return to idle when done
-    const onFinished = () => {
-      mixer.removeEventListener('finished', onFinished);
-      playIdleAnimation();
-    };
-    mixer.addEventListener('finished', onFinished);
-  }
-
-  if (currentAction && currentAction !== nextAction) {
-    currentAction.fadeOut(0.3);
-  }
-
-  nextAction.fadeIn(0.3);
-  nextAction.play();
-
-  currentAction = nextAction;
-  console.log(`Playing: ${clip.name}`);
-}
-
-function pickNextClipIndex() {
-  if (animationClips.length <= 1) return 0;
-
-  let nextIndex = Math.floor(Math.random() * animationClips.length);
-  while (nextIndex === currentClipIndex) {
-    nextIndex = Math.floor(Math.random() * animationClips.length);
-  }
-  return nextIndex;
-}
-
-function playNextRandomClip() {
-  if (!mixer || !animationClips.length) return;
-
-  const nextIndex = pickNextClipIndex();
-  const nextClip = animationClips[nextIndex];
-  const nextAction = mixer.clipAction(nextClip);
-
-  nextAction.reset();
-  nextAction.enabled = true;
-  nextAction.setLoop(THREE.LoopOnce, 1);
-  nextAction.clampWhenFinished = true;
-
-  if (currentAction && currentAction !== nextAction) {
-    currentAction.fadeOut(0.2);
-  }
-
-  nextAction.fadeIn(0.2);
-  nextAction.play();
-
-  currentAction = nextAction;
-  currentClipIndex = nextIndex;
-}
-
-function maybeSpeak() {
-  if (!speechEnabled || !('speechSynthesis' in window)) return;
-
-  clipsUntilSpeech -= 1;
-  if (clipsUntilSpeech > 0) return;
-
-  clipsUntilSpeech = 2 + Math.floor(Math.random() * 3);
-
-  if (window.speechSynthesis.speaking) {
-    window.speechSynthesis.cancel();
-  }
-
-  const phrase = speechPhrases[Math.floor(Math.random() * speechPhrases.length)];
-  const utterance = new SpeechSynthesisUtterance(phrase);
-  utterance.rate = 0.98;
-  utterance.pitch = 1.08;
-  utterance.volume = 1;
-  window.speechSynthesis.speak(utterance);
-}
-
-// ============================================================================
 // Expression and Mouth Control
 // ============================================================================
 
@@ -647,7 +607,7 @@ function updateMouth(expressionManager, deltaTime) {
     return;
   }
 
-  // Lip sync based on audio analysis
+  // Lip sync based on audio analysis - subtle mouth movement
   if (audioAnalyser && lipSyncData) {
     audioAnalyser.getByteFrequencyData(lipSyncData);
 
@@ -658,30 +618,21 @@ function updateMouth(expressionManager, deltaTime) {
     }
     const average = sum / lipSyncData.length;
 
-    // Calculate pitch-based mouth shape
-    // Low frequencies -> 'oh', 'ou'
-    // Mid frequencies -> 'aa'
-    // High frequencies -> 'ee', 'ih'
+    // Normalize to 0-1 range with reduced intensity
+    const volume = Math.min(0.6, (average / 150)); // Reduced sensitivity and max
     
-    const lowFreq = lipSyncData.slice(0, 5).reduce((a, b) => a + b, 0) / 5;
-    const midFreq = lipSyncData.slice(5, 15).reduce((a, b) => a + b, 0) / 10;
-    const highFreq = lipSyncData.slice(15, 30).reduce((a, b) => a + b, 0) / 15;
-
-    // Normalize to 0-1 range
-    const volume = Math.min(1, average / 128);
-    
-    // Determine dominant mouth shape based on frequency content
+    // Use subtle mouth movements
     let mouthWeights = {
-      'aa': midFreq / 128 * volume,
-      'ee': highFreq / 128 * volume * 0.8,
-      'ih': highFreq / 128 * volume * 0.6,
-      'oh': lowFreq / 128 * volume * 0.7,
-      'ou': lowFreq / 128 * volume * 0.5,
+      'aa': volume * 0.4,           // Reduced - subtle open mouth
+      'oh': volume * 0.3,           // Reduced - rounded
+      'ee': volume * 0.2,           // Reduced - slight
+      'ih': volume * 0.2,           // Reduced - slight
+      'ou': volume * 0.25,          // Reduced - rounded
     };
 
     // Apply smoothing
     for (const key of mouthKeys) {
-      const targetValue = mouthWeights[key] || 0;
+      const targetValue = Math.min(0.6, mouthWeights[key] || 0); // Cap at 0.6
       const currentValue = expressionManager.getValue(key) || 0;
       const smoothed = THREE.MathUtils.lerp(currentValue, targetValue, deltaTime * 20);
       safeSetExpression(expressionManager, key, smoothed);
@@ -724,7 +675,10 @@ function animate() {
   const deltaTime = clock.getDelta();
   elapsed += deltaTime;
 
-  if (mixer) mixer.update(deltaTime);
+  // Update animation system
+  if (animationSystem) {
+    animationSystem.update(deltaTime);
+  }
 
   if (currentVrm?.expressionManager) {
     applyStaticExpression(currentVrm.expressionManager);
