@@ -12,7 +12,8 @@ const recordBtn = document.querySelector('#recordBtn');
 const refreshBtn = document.querySelector('#refreshBtn');
 
 // WebSocket configuration
-const WS_URL = 'ws://localhost:8000/api/v1/ws/agent';
+// const WS_URL = 'ws://localhost:8000/api/v1/ws/agent';
+const WS_URL = 'wss://vuapi1.certifica.in/api/v1/ws/agent';
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf5f5f5);
@@ -402,9 +403,9 @@ function loadModelAndAnimations() {
       scene.add(currentVrm.scene);
 
       mixer = new THREE.AnimationMixer(currentVrm.scene);
-      mixer.addEventListener('finished', () => {
-        playAnimationByName('Breathing Idle');
-      });
+      
+      // Remove the finished event listener that was causing T-pose
+      // We'll handle looping animations differently
 
       try {
         const animationPaths = await loadAnimationManifest();
@@ -421,8 +422,8 @@ function loadModelAndAnimations() {
           animationMap.set(name.toLowerCase(), clip);
         });
 
-        // Start with idle animation
-        playAnimationByName('Breathing Idle');
+        // Start with idle animation in loop mode
+        playIdleAnimation();
         console.log(`Loaded ${animationClips.length} animations`);
       } catch (error) {
         console.error('Failed to load animations:', error);
@@ -490,6 +491,22 @@ function loadSingleAnimationClip(path) {
 // Animation Control
 // ============================================================================
 
+function playIdleAnimation() {
+  if (!mixer || !animationMap.size) return;
+
+  const idleClip = animationMap.get('breathing idle') || animationClips[0];
+  if (!idleClip) return;
+
+  const idleAction = mixer.clipAction(idleClip);
+  idleAction.reset();
+  idleAction.enabled = true;
+  idleAction.setLoop(THREE.LoopRepeat, Infinity); // Loop forever
+  idleAction.play();
+
+  currentAction = idleAction;
+  console.log('Playing idle animation (looping)');
+}
+
 function playAnimationByName(actionName) {
   if (!mixer || !animationMap.size) return;
 
@@ -512,17 +529,33 @@ function playAnimationByName(actionName) {
   // Fallback to idle if not found
   if (!clip) {
     console.warn(`Animation "${actionName}" not found, using idle`);
-    clip = animationMap.get('breathing idle') || animationClips[0];
+    playIdleAnimation();
+    return;
   }
 
-  if (!clip) return;
+  // Check if this is the idle animation
+  const isIdleAnimation = clip.name.toLowerCase().includes('idle') || 
+                          clip.name.toLowerCase().includes('breathing');
 
   const nextAction = mixer.clipAction(clip);
-
   nextAction.reset();
   nextAction.enabled = true;
-  nextAction.setLoop(THREE.LoopOnce, 1);
-  nextAction.clampWhenFinished = true;
+  
+  if (isIdleAnimation) {
+    // Idle animations loop forever
+    nextAction.setLoop(THREE.LoopRepeat, Infinity);
+  } else {
+    // Action animations play once then return to idle
+    nextAction.setLoop(THREE.LoopOnce, 1);
+    nextAction.clampWhenFinished = true;
+    
+    // Set up event listener to return to idle when done
+    const onFinished = () => {
+      mixer.removeEventListener('finished', onFinished);
+      playIdleAnimation();
+    };
+    mixer.addEventListener('finished', onFinished);
+  }
 
   if (currentAction && currentAction !== nextAction) {
     currentAction.fadeOut(0.3);
