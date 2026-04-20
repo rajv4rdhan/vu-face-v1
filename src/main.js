@@ -486,11 +486,8 @@ function loadModelAndAnimations() {
 
       currentVrm.scene.rotation.y = Math.PI;
       
-      // Scale down the character (0.8 = 80% of original size)
-      currentVrm.scene.scale.set(0.8, 0.8, 0.8);
-      
       // Move character to left and up
-      currentVrm.scene.position.set(-0.5, 0.2, 0); // Left (-0.5) and Up (0.2)
+      currentVrm.scene.position.set(-0.5, 0.3, 0); // Left (-0.5) and Up (0.2)
 
       VRMUtils.removeUnnecessaryVertices(gltf.scene);
       VRMUtils.removeUnnecessaryJoints(gltf.scene);
