@@ -167,12 +167,21 @@ function wireUI() {
 // ============================================================================
 
 function connectWebSocket() {
-  const userId = 'vrm_user_' + Date.now();
-  const sessionId = 'vrm_session_' + Date.now();
+  // Generate session ID based on current time (up to minutes)
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const hours = String(now.getHours()).padStart(2, '0');
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+  
+  const sessionId = `session_${year}${month}${day}_${hours}${minutes}`;
+  const userId = `user_${Date.now()}`;
 
   const fullUrl = `${WS_URL}?user_id=${userId}&session_id=${sessionId}`;
 
   console.log('Connecting to WebSocket:', fullUrl);
+  console.log('Session ID:', sessionId);
 
   ws = new WebSocket(fullUrl);
 
