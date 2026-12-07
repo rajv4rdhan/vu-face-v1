@@ -14,20 +14,33 @@ DEST="$HOME/vrm-app"
 PROFILE="$HOME/.config/vrm-app-chromium"
 PORT=8080
 
-if [ ! -f "$SRC/app/index.html" ]; then
-  echo "Cannot find $SRC/app/index.html. Copy the whole vrm-app-pi folder." >&2
+if ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
+  echo "Chromium is not installed. Run: sudo apt install chromium" >&2
   exit 1
 fi
 
-if ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
-  echo "Chromium is not installed. Run: sudo apt install chromium" >&2
+if [ -f "$SRC/app/index.html" ]; then
+  # Ready-made package from "npm run pack:pi"
+  APP_SRC="$SRC/app"
+elif [ -f "$SRC/../package.json" ]; then
+  # Run from a git clone: the app has to be built first
+  if ! command -v npm >/dev/null || ! node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit((a === 20 && b >= 19) || (a === 22 && b >= 12) || a > 22 ? 0 : 1)' 2>/dev/null; then
+    echo "Building needs npm and Node.js 20.19+ or 22.12+ (Node found: $(node --version 2>/dev/null || echo none))." >&2
+    echo "Install them, or run 'npm run pack:pi' on a PC and copy release/vrm-app-pi to the Pi." >&2
+    exit 1
+  fi
+  echo "Building the app (this can take a few minutes on a Pi)"
+  (cd "$SRC/.." && npm install && npm run build)
+  APP_SRC="$SRC/../dist"
+else
+  echo "Cannot find the app. Run this from the git clone or from a vrm-app-pi folder." >&2
   exit 1
 fi
 
 echo "1/5 Copying app files to $DEST"
 mkdir -p "$DEST"
 rm -rf "$DEST/app"
-cp -r "$SRC/app" "$DEST/app"
+cp -r "$APP_SRC" "$DEST/app"
 # Drop the old browser cache so a new build shows up
 rm -rf "$PROFILE/Default/Cache" "$PROFILE/Default/Code Cache"
 
