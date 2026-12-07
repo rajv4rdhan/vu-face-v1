@@ -9,6 +9,7 @@
     "prebuild": "npm run gen:vrma-list",
     "dev": "vite",
     "build": "vite build",
+    "pack:pi": "npm run build && node scripts/pack-pi.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

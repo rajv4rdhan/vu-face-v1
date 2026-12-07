@@ -55,7 +55,6 @@ let isRecording = false;
 let mediaRecorder = null;
 let audioChunks = [];
 let reconnectAttempts = 0;
-const MAX_RECONNECT_ATTEMPTS = 5;
 
 // Speech and lip sync state
 let isSpeaking = false;
@@ -203,12 +202,12 @@ function connectWebSocket() {
     console.log('WebSocket disconnected');
     recordBtn.disabled = true;
     
-    // Auto-reconnect
-    if (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-      reconnectAttempts++;
-      console.log(`Reconnecting... (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`);
-      setTimeout(connectWebSocket, 2000);
-    }
+    // Auto-reconnect without giving up: on a kiosk the network can be late
+    // at boot or drop for a while. Back off from 2s to at most 30s.
+    const delay = Math.min(2000 * 2 ** reconnectAttempts, 30000);
+    reconnectAttempts++;
+    console.log(`Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempts})`);
+    setTimeout(connectWebSocket, delay);
   };
 }
 
