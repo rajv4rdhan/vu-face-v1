@@ -1,16 +1,11 @@
-// Assembles release/vrm-app-pi/: the built app plus the Raspberry Pi installer.
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+// Copies the built app into pi/app. That folder is committed, so a Raspberry Pi
+// can install straight from a git clone without Node.js.
+import { cp, rm } from 'node:fs/promises';
 
 const root = new URL('../', import.meta.url);
-const out = new URL('release/vrm-app-pi/', root);
+const out = new URL('pi/app/', root);
 
 await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-await cp(new URL('dist/', root), new URL('app/', out), { recursive: true });
+await cp(new URL('dist/', root), out, { recursive: true });
 
-// Bash on the Pi fails on Windows line endings
-const installer = await readFile(new URL('pi/install.sh', root), 'utf8');
-await writeFile(new URL('install.sh', out), installer.replace(/\r\n/g, '\n'));
-
-console.log(`Raspberry Pi package ready: ${fileURLToPath(out)}`);
+console.log('pi/app updated. Commit and push it to send this build to the Pi.');
